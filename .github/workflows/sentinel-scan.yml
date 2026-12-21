@@ -1,0 +1,36 @@
+name: Sentinel AI Security Scan (Zero-Cost)
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: '0 4 * * 1'
+
+jobs:
+  sentinel-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Run OSV-Scanner (Free Open Source)
+        continue-on-error: true
+        run: |
+          curl -sSL https://github.com/google/osv-scanner/releases/latest/download/osv-scanner_linux_amd64 -o osv-scanner
+          chmod +x osv-scanner
+          ./osv-scanner --format json -r . > osv.json || true
+      - name: Run Gitleaks (Secret-Redacted Metadata Only)
+        continue-on-error: true
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source=/repo --report-format=json --report-path=/repo/gitleaks.json --no-git || true
+      - name: Summarize Sanitised Findings (No Raw Secrets)
+        run: |
+          node -e '
+            const fs = require("fs");
+            const osv = fs.existsSync("osv.json") ? JSON.parse(fs.readFileSync("osv.json","utf8") || "{}") : {};
+            const gl = fs.existsSync("gitleaks.json") ? JSON.parse(fs.readFileSync("gitleaks.json","utf8") || "[]") : [];
+            const vulns = (osv.results || []).flatMap(r => (r.packages || []).flatMap(p => (p.vulnerabilities || []).map(v => ({ id: v.id, pkg: p.package?.name, ver: p.package?.version }))));
+            console.log("OSV advisories found:", vulns.length);
+            console.log("Gitleaks secret findings (redacted count only):", Array.isArray(gl) ? gl.length : 0);
+            if (vulns.length) console.log("Top advisories:", vulns.slice(0, 10));
+          '
